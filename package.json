@@ -11,7 +11,7 @@
     "build": "tsc -p web && vite build web",
     "start": "node server/index.mjs",
     "mock": "node dev/mock-lookup.mjs",
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --test \"test/*.test.mjs\" && node dev/test-python.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",

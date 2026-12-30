@@ -54,6 +54,7 @@ class Page:
     tables: list = field(default_factory=list)
     boxes: dict = field(default_factory=dict)   # (bảng, hàng, cột) -> khung (x0, y0, x1, y1), tính theo tỉ lệ 0..1 của trang
     lines: list = field(default_factory=list)   # [(dòng chữ, khung)] theo thứ tự đọc
+    classes: list = field(default_factory=list) # các số nhóm nằm ở cột riêng của bảng danh mục
     image: bytes = b""                          # ảnh JPEG của trang, để vẽ vị trí các mục trong báo cáo
 
 
@@ -100,10 +101,40 @@ def clean_cell(s) -> str:
 _ocr_engine = None
 
 
+def read_both_ways(engine):
+    """Dòng nào bộ đoán hướng cho là lộn ngược thì đọc cả hai chiều rồi giữ chiều có điểm cao hơn.
+
+    Bộ đoán hướng của RapidOCR hay nhầm với dòng chữ dài; dòng bị lật nhầm đọc ra chữ vô nghĩa, điểm thấp và bị bỏ mất.
+    """
+    classify, recognize = engine.text_cls, engine.text_rec
+    flipped: dict[int, object] = {}                 # thứ tự dòng -> ảnh dòng khi chưa lật
+
+    def text_cls(crops):
+        out, labels, elapsed = classify(crops)
+        flipped.clear()
+        flipped.update({i: crops[i] for i, (label, _) in enumerate(labels) if "180" in label})
+        return out, labels, elapsed
+
+    def text_rec(crops, *args):
+        result, elapsed = recognize(crops, *args)
+        if flipped:
+            again, more = recognize(list(flipped.values()), *args)
+            for i, other in zip(flipped, again):
+                if float(other[1]) > float(result[i][1]):
+                    result[i] = other
+            elapsed += more
+            flipped.clear()
+        return result, elapsed
+
+    engine.text_cls, engine.text_rec = text_cls, text_rec
+    return engine
+
+
 def ocr_image(img):
     """OCR một ảnh PIL.
 
-    Trả về (text theo thứ tự đọc, các bảng nhãn | giá trị nếu trang có bố cục đó, khung của từng ô bảng, [(dòng, khung)]).
+    Trả về (text theo thứ tự đọc, các bảng nhãn | giá trị nếu trang có bố cục đó, khung của từng ô bảng, [(dòng, khung)],
+    các số nhóm nằm ở cột riêng).
     Mọi khung tính theo tỉ lệ 0..1 của ảnh.
     """
     global _ocr_engine
@@ -113,7 +144,7 @@ def ocr_image(img):
         except ImportError:
             fail("Gặp trang scan nhưng chưa cài được phần OCR (rapidocr-onnxruntime, cần Python 3.12 hoặc 3.13). "
                  "Cài lại theo README, hoặc chạy với --no-ocr để bỏ qua trang scan.")
-        _ocr_engine = RapidOCR()
+        _ocr_engine = read_both_ways(RapidOCR())
     import numpy as np
 
     arr = np.array(img.convert("RGB"))[:, :, ::-1]  # RapidOCR nhận ảnh BGR
@@ -129,10 +160,15 @@ def ocr_image(img):
         return (b[0] / w, b[1] / h, b[2] / w, b[3] / h) if b else None
 
     groups = layout_rows(items, w)
-    lines = [(" ".join(it[4] for it in row), norm(union(row))) for rows in groups for row in rows]
-    tables, boxes = [], {}
+    lines, parts, classes, tables, boxes = [], [], [], [], {}
     for rows in groups:
-        pairs = key_value_rows(rows, w)
+        blocks, numbers, rest = class_blocks(rows)
+        classes += [number for number, _ in numbers]
+        for block in blocks:
+            block_lines = [(" ".join(it[4] for it in row), norm(union(row))) for row in block]
+            lines += block_lines
+            parts.append("\n".join(t for t, _ in block_lines))
+        pairs = key_value_rows(rest, w)
         if pairs:
             ti = len(tables)
             tables.append([[label, value] for label, value, _, _ in pairs])
@@ -140,7 +176,11 @@ def ocr_image(img):
                 boxes[(ti, ri, 0)] = norm(label_box)
                 if value_box:
                     boxes[(ti, ri, 1)] = norm(value_box)
-    return "\n".join(t for t, _ in lines), tables, boxes, lines
+        if numbers:                                       # mỗi nhóm thành một mục 'Class 9 | danh mục'
+            ti = len(tables)
+            tables.append([[f"Class {number}", " ".join(it[4] for row in body for it in row)] for number, body in numbers])
+            boxes.update({(ti, ri, 1): norm(union(it for row in body for it in row)) for ri, (_, body) in enumerate(numbers)})
+    return "\n\n".join(parts), tables, boxes, lines, classes
 
 
 def layout_rows(items: list, width: float) -> list:
@@ -177,6 +217,77 @@ def layout_rows(items: list, width: float) -> list:
                 rows.append([yc, [it]])
         out.append([sorted(row, key=lambda it: it[0]) for _, row in rows])
     return out
+
+
+CLASS_NUMBER = re.compile(r"0?[1-9]|[1-3]\d|4[0-5]")            # nhóm Nice: 1 đến 45
+CLASS_HEADER = re.compile(r"\bclass\b|\bnhóm\b", re.I)
+
+
+def class_blocks(rows: list) -> tuple[list, list, list]:
+    """Bảng 'số nhóm | danh mục' trên trang scan: đưa mỗi số lên trước danh mục của nó.
+
+    Số nhóm thường căn giữa ô nên nếu đọc theo dòng, nó rơi vào giữa danh mục.
+    Trả về (các khối dòng, [(số nhóm, các dòng danh mục)], các dòng ngoài bảng). Trang không có bảng đó thì chỉ có một khối.
+    """
+    whole = ([rows] if rows else [], [], rows)
+    items = [it for row in rows for it in row]
+
+    def mid_x(it):
+        return (it[0] + it[2]) / 2
+
+    def mid_y(it):
+        return (it[1] + it[3]) / 2
+
+    for head in items:
+        if not CLASS_HEADER.search(head[4]) or len(head[4]) > 30:
+            continue
+        column = [it for it in items if it[1] > head[1] and head[0] <= mid_x(it) <= head[2] and it is not head]
+        numbers = sorted((it for it in column if CLASS_NUMBER.fullmatch(it[4].strip())), key=mid_y)
+        if not numbers:
+            continue
+        right = max(it[2] for it in numbers)
+        # Tiêu đề cột có thể gồm nhiều dòng, ví dụ '(Class' rồi 'Number)'
+        top = max([head[3]] + [it[3] for it in column if it not in numbers and it[3] <= numbers[0][1] and it[0] < right])
+        # Bảng kết thúc ở dòng đầu tiên lấn sang cột số mà không phải là số nhóm
+        bottom = min([it[1] for it in items if it[1] > numbers[0][1] and it[0] < right and it not in numbers], default=float("inf"))
+        numbers = [it for it in numbers if it[1] < bottom]
+
+        before, body, after = [], [], []
+        for row in rows:
+            y = sum(map(mid_y, row)) / len(row)
+            if y <= top:
+                before.append(row)
+            elif y >= bottom:
+                after.append(row)
+            else:
+                rest = [it for it in row if it not in numbers]
+                if rest:
+                    body.append(rest)
+        n, k = len(body), len(numbers)
+        if n < k:
+            continue
+        ys = [sum(map(mid_y, row)) / len(row) for row in body]
+        targets = [mid_y(it) for it in numbers]
+
+        def split(place):
+            """Chia các dòng thành k đoạn liên tiếp sao cho vị trí place(đoạn) sát với các số nhất: (độ lệch, các mốc)."""
+            best = {0: (0.0, [0])}
+            for target in targets:
+                step = {}
+                for start, (cost, cuts) in best.items():
+                    for end in range(start + 1, n + 1):
+                        c = cost + abs(place(start, end) - target)
+                        if end not in step or c < step[end][0]:
+                            step[end] = (c, cuts + [end])
+                best = step
+            return best[n]
+
+        cuts = min(split(lambda a, b: (ys[a] + ys[b - 1]) / 2),       # số căn giữa ô
+                   split(lambda a, b: ys[a]))[1]                       # số căn trên
+        found = [(int(num[4]), body[a:b]) for num, a, b in zip(numbers, cuts, cuts[1:])]
+        blocks = [[[num]] + goods for num, (_, goods) in zip(numbers, found)]
+        return [b for b in [before, *blocks, after] if b], found, before + after
+    return whole
 
 
 def key_value_rows(rows: list, width: float) -> list:
@@ -259,9 +370,9 @@ def read_document(spec: str, use_ocr: bool = True, keep_images: bool = False, on
     pages: list[Page] = []
 
     def ocr_page(number: int, img) -> Page:
-        text, tables, boxes, lines = ocr_image(img)
+        text, tables, boxes, lines, classes = ocr_image(img)
         tables = [[[clean_cell(c) for c in row] for row in t] for t in tables]
-        page = Page(number, nfc(text), "ocr", tables, boxes, [(nfc(t), b) for t, b in lines])
+        page = Page(number, nfc(text), "ocr", tables, boxes, [(nfc(t), b) for t, b in lines], classes)
         if keep_images:
             page.image = page_jpeg(img)
         return page
@@ -651,6 +762,11 @@ def span_box(page: Page, start: int, end: int):
     return union(boxes)
 
 
+CLASS_LINE = re.compile(r"(?mi)^\s*(?:class|nhóm)\s*(\d{1,2})\s*:")          # 'Class 09: ...' ở đầu dòng
+CLASS_KEY = re.compile(r"^(?:(?:international|nice|int\W*l)\s+)?(?:class(?:es)?|nhóm)(?:\s*\(.*\))?$", re.I)
+CLASS_LIST = re.compile(r"\d{1,2}(?:(?:\s*[,;&]\s*|\s*,?\s*(?:and|và)\s+)\d{1,2})*")
+
+
 class Haystack:
     """Toàn bộ nội dung file 2 cùng các chỉ mục để dò tìm."""
 
@@ -667,7 +783,9 @@ class Haystack:
         self.toks = [(m.group().casefold(), m.start(), m.end()) for m in TOKEN.finditer(self.text)]
         self.matcher = SequenceMatcher(None, "", self.sq, autojunk=False)
         self.dates = find_dates(self.text)
-        self.segments = {squash(seg)[0] for seg in re.split(r"[;\n]", self.text)} - {""}
+        self.segments = {squash(seg)[0] for p in pages
+                         for seg in re.split(r"[;:\n]" if p.source == "ocr" else r"[;\n]", p.text)} - {""}
+        self.classes = {n for p in pages for n in p.classes} | {int(n) for n in CLASS_LINE.findall(self.text)}
 
     def page_of(self, pos: int):
         for start, end, number, source in self.spans:
@@ -807,11 +925,13 @@ def extra_elements(hay: Haystack, start: int, end: int, known: set, fuzzy: bool 
     right = text[end:end + 300]
     stop = re.search(r"\.(\s|$)|\n\s*\n", right)
     right = right[:stop.start()] if stop else right
-    parts = text[start:end].split(";")
+    # OCR hay đọc ';' thành ':', nên trên bản scan coi hai dấu này như nhau
+    sep = r"[;:]" if hay.page_of(start)[1] == "ocr" else ";"
+    parts = re.split(sep, text[start:end])
     if left.rstrip().endswith(";"):
-        parts = left.split(";") + parts
-    if right.lstrip().startswith(";"):
-        parts += right.split(";")[1:]
+        parts = re.split(sep, left) + parts
+    if re.match(sep, right.lstrip()):
+        parts += re.split(sep, right)[1:]
     extra = []
     for part in parts:
         part = collapse(part).strip(" .")
@@ -871,6 +991,17 @@ def compare_field(f: Field, hay: Haystack) -> Result:
     if matched and not is_list:
         return fill(whole)
 
+    # Mục liệt kê số nhóm ('09, 12, 35 and 37'): so với các số nhóm của bảng danh mục
+    if not matched and hay.classes and CLASS_KEY.match(f.key) and CLASS_LIST.fullmatch(f.value.strip(" .")):
+        want = {int(n) for n in re.findall(r"\d+", f.value)}
+        found = ", ".join(map(str, sorted(hay.classes)))
+        if want == hay.classes:
+            res = fill(Hit("format", note="Cùng các nhóm, khác cách viết", ratio=1.0))
+        else:
+            res = fill(Hit("review", note=f"Số nhóm đọc được trong file đối chiếu: {found}"))
+        res.value_2 = found
+        return res
+
     # Mục ngày tháng: so theo ngày, không so theo cách viết
     dates = find_dates(f.value)
     if dates and len(squash(f.value)[0]) <= 24:
@@ -902,7 +1033,7 @@ def compare_field(f: Field, hay: Haystack) -> Result:
                 return fill(whole)
             return fill(Hit("not_found", note=f"Chỉ {len(ok) + len(unsure)}/{len(items)} phần tử xuất hiện trong file đối chiếu"))
         start, end = min(h.start for h in located), max(h.end for h in located)
-        extra = extra_elements(hay, start, end, {squash(x)[0] for x in items},
+        extra = extra_elements(hay, start, end, {squash(part)[0] for x in items for part in [x, *x.split(":")]},
                                fuzzy=from_ocr or hay.page_of(start)[1] == "ocr")
         order = [h.start for _, h in hits if h.start >= 0]
         status = "mismatch" if missing or extra else "review" if unsure else \
