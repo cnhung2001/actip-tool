@@ -101,13 +101,32 @@ def clean_cell(s) -> str:
 _ocr_engine = None
 
 
+def settle_colons(text: str, readings: list[str]) -> str:
+    """Chọn ':' hay ';' ở từng chỗ có ':' theo đa số các lần đọc. Chỉ tính lần đọc giống hệt ở mọi chữ còn lại."""
+    def plain(s):
+        return re.sub(r"\s", "", s).replace(":", ";")
+
+    marks = [re.findall(r"[;:]", t) for t in [text, *readings] if plain(t) == plain(text)]
+    votes = iter([max(":;", key=column.count) for column in zip(*marks)])
+    return re.sub(r"[;:]", lambda m: next(votes) if m.group() == ":" else (next(votes), ";")[1], text)
+
+
 def read_both_ways(engine):
-    """Dòng nào bộ đoán hướng cho là lộn ngược thì đọc cả hai chiều rồi giữ chiều có điểm cao hơn.
+    """Sửa hai lỗi hay gặp của RapidOCR: lật nhầm dòng chữ, và đọc ';' thành ':'.
+
+    Dòng nào bộ đoán hướng cho là lộn ngược thì đọc cả hai chiều rồi giữ chiều có điểm cao hơn.
 
     Bộ đoán hướng của RapidOCR hay nhầm với dòng chữ dài; dòng bị lật nhầm đọc ra chữ vô nghĩa, điểm thấp và bị bỏ mất.
+    Dòng có ':' được chừa thêm lề rồi đọc lại ở vài kích thước, vì ảnh dòng cắt quá sát làm mất đuôi của ';'.
     """
+    import cv2
+
     classify, recognize = engine.text_cls, engine.text_rec
     flipped: dict[int, object] = {}                 # thứ tự dòng -> ảnh dòng khi chưa lật
+
+    def with_margin(crop, scale):
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+        return cv2.copyMakeBorder(crop, 4, 4, 4, 4, cv2.BORDER_REPLICATE)
 
     def text_cls(crops):
         out, labels, elapsed = classify(crops)
@@ -116,14 +135,24 @@ def read_both_ways(engine):
         return out, labels, elapsed
 
     def text_rec(crops, *args):
+        crops = list(crops)
         result, elapsed = recognize(crops, *args)
         if flipped:
             again, more = recognize(list(flipped.values()), *args)
             for i, other in zip(flipped, again):
                 if float(other[1]) > float(result[i][1]):
                     result[i] = other
+                    crops[i] = flipped[i]
             elapsed += more
             flipped.clear()
+        doubtful = [i for i, line in enumerate(result) if ":" in line[0] and (";" in line[0] or len(line[0]) >= 40)]
+        if doubtful:
+            scales = (0.85, 1.2, 1.5)
+            again, more = recognize([with_margin(crops[i], k) for i in doubtful for k in scales], *args)
+            for n, i in enumerate(doubtful):
+                readings = [line[0] for line in again[n * len(scales):(n + 1) * len(scales)]]
+                result[i] = (settle_colons(result[i][0], readings), *result[i][1:])
+            elapsed += more
         return result, elapsed
 
     engine.text_cls, engine.text_rec = text_cls, text_rec

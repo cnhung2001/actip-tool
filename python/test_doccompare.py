@@ -33,6 +33,14 @@ class ClassTable(unittest.TestCase):
         self.assertEqual(dc.class_blocks(rows), ([rows], [], rows))
 
 
+class Colons(unittest.TestCase):
+    def test_majority_decides(self):
+        self.assertEqual(dc.settle_colons("a; b: c", ["a; b; c", "a;b; c", "a; b: c"]), "a; b: c")       # hoà thì giữ ':'
+        self.assertEqual(dc.settle_colons("a; b: c", ["a; b; c", "a;b; c", "a; b; c"]), "a; b; c")
+        self.assertEqual(dc.settle_colons("Note: b; c", ["Note: b; c", "Note: b; c"]), "Note: b; c")
+        self.assertEqual(dc.settle_colons("a: b", ["x; b", "y; b"]), "a: b")                             # đọc khác chữ thì không tính
+
+
 class Compare(unittest.TestCase):
     def check(self, key, value, hay):
         return dc.compare_field(dc.Field(key, value, 1), hay)
