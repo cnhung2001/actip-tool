@@ -1,0 +1,7 @@
+# Dùng Python 3.12 hoặc 3.13. Ghim phiên bản để OCR và phép so sánh cho cùng kết quả trên mọi máy.
+pdfplumber==0.11.11
+python-docx==1.2.0
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.32.0
+opencv-python==5.1.0.95
+numpy==2.6.0

@@ -1,0 +1,17 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3300
+      DATA_DIR: /app/data
+      PYTHON: python3
+      TZ: Asia/Ho_Chi_Minh
+    # Chỉ mở cho chính máy này. Ứng dụng chưa có đăng nhập, nên đừng đổi thành "3300:3300" khi máy ở mạng chung.
+    ports: ["127.0.0.1:3300:3300"]
+    volumes: ["data:/app/data"]
+volumes:
+  data:

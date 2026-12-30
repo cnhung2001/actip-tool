@@ -1,0 +1,61 @@
+@import 'tailwindcss';
+@import '@fontsource/be-vietnam-pro/400.css';
+@import '@fontsource/be-vietnam-pro/500.css';
+@import '@fontsource/be-vietnam-pro/600.css';
+@import '@fontsource/be-vietnam-pro/700.css';
+
+@theme {
+  --font-sans: 'Be Vietnam Pro', system-ui, sans-serif;
+  --color-sky-25: #f2fbff;
+  --color-sky-50: #e4f8fe;
+  --color-sky-100: #cff2fd;
+  --color-accent: #0a76a0;
+  --color-accent-dark: #075e80;
+  --color-ink: #0f2a36;
+  --color-ink-700: #33505e;
+  --color-ink-500: #4f6b79;
+  --color-line-strong: #a9d3e4;
+  --color-line: #d3eaf4;
+  --color-line-soft: #e1f0f7;
+  --color-panel: #f7fcff;
+  --color-track: #dceff8;
+  --color-ok: #17663a;
+  --color-ok-bg: #e3f6ea;
+  --color-info: #2b50c8;
+  --color-info-bg: #e5ebfd;
+  --color-warn: #8a4b00;
+  --color-warn-bg: #fdefd9;
+  --color-bad: #a61b1b;
+  --color-bad-bg: #fde7e7;
+  --color-mute: #4b5b68;
+  --color-mute-bg: #ecf1f4;
+}
+
+@layer base {
+  body { background: var(--color-sky-25); color: var(--color-ink); font-size: 14px; line-height: 1.5; }
+  button:not(:disabled), select, summary { cursor: pointer; }
+  ::placeholder { color: var(--color-ink-500); opacity: 1; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+  input[type='checkbox'], input[type='radio'] { width: 16px; height: 16px; accent-color: var(--color-accent); vertical-align: middle; }
+}
+
+@layer components {
+  .card { background: #fff; border: 1px solid var(--color-line); border-radius: 10px; }
+  .field { width: 100%; min-height: 40px; padding: 0 12px; border: 1px solid var(--color-line-strong); border-radius: 6px; background: #fff; }
+  .field:disabled { background: #eef5f8; border-color: var(--color-line); }
+  textarea.field { padding: 10px 12px; }
+  .label { font-size: 13px; font-weight: 600; color: var(--color-ink-700); }
+  .hint { font-size: 12px; color: var(--color-ink-500); }
+  .link { font-weight: 600; color: var(--color-accent-dark); }
+  .link:hover { text-decoration: underline; }
+
+  .table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+  .table th, .table td { padding: 11px 10px; text-align: left; border-bottom: 1px solid var(--color-line-soft); }
+  .table th:first-child, .table td:first-child { padding-left: 20px; }
+  .table th:last-child, .table td:last-child { padding-right: 20px; }
+  .table tbody tr:last-child > * { border-bottom: 0; }
+  .table thead th { font-size: 12px; font-weight: 600; color: var(--color-ink-500); background: var(--color-panel); white-space: nowrap; }
+  .table tbody th { font-weight: 600; }
+  @media (max-width: 1100px) { .thumbs { display: none !important; } }
+  @media (prefers-reduced-motion: reduce) { .animate-spin { animation: none; } }
+}
